@@ -73,6 +73,33 @@ namespace RigsV6.Tests
                 Assert.AreEqual(3,source.Requests);Assert.AreEqual(3,server.Requests);
             }finally{RangeSource.StallMs=saved;}
         }
+        [Test] public void RangesReadAtTheSameTimeStayApart(){
+            var file=Data(1<<20);
+            using var server=new StallServer(file,n=>false);
+            using var source=new RangeSource(server.Url,Application.temporaryCachePath,default);
+            source.Read(0,16);
+            const int size=4096;
+            Exception failed=null;
+            for(int round=0;round<2;round++){ // from the server, then from the spool file
+                int next=0;
+                var readers=new Thread[RangeSource.Parallel];
+                for(int i=0;i<readers.Length;i++){
+                    readers[i]=new Thread(()=>{
+                        try{
+                            for(int n;(n=Interlocked.Increment(ref next))<file.Length/size;){
+                                var read=source.Read(n*size,size);
+                                for(int k=0;k<size;k++)if(read[k]!=file[n*size+k])throw new Exception("Wrong bytes in range "+n);
+                            }
+                        }catch(Exception e){failed=e;}
+                    }){IsBackground=true};
+                    readers[i].Start();
+                }
+                foreach(var t in readers)Assert.IsTrue(t.Join(20000));
+                if(failed!=null)throw failed;
+            }
+            Assert.AreEqual(256,source.Requests);Assert.AreEqual(255,source.Hits);
+            Assert.AreEqual(16+255*size,source.Bytes);
+        }
         [Test] public void StoppingEndsAStalledRead(){
             var file=Data(1<<16);
             using var server=new StallServer(file,n=>true);

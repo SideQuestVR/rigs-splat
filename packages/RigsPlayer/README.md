@@ -6,7 +6,7 @@ A Unity package that streams and plays `.rigs` Gaussian splat archives in URP. I
 
 You need Unity 6000.3 with URP 17.3. In **Window → Package Manager → +**, choose one of these:
 
-- **Install package from tarball** and pick `com.sidequest.creator-sdk.rigs-player-0.1.16.tgz`.
+- **Install package from tarball** and pick `com.sidequest.creator-sdk.rigs-player-0.1.17.tgz`.
 - **Install package from disk** and pick `package.json` in this folder.
 - **Install package from git URL** with `https://github.com/SideQuestVR/rigs-splat.git?path=/packages/RigsPlayer#main`. The repository is private, so Git on this PC needs access to it.
 
@@ -133,7 +133,7 @@ Archives made with **Make collider** in the [browser converter](../../web/conver
 
 ## Streaming
 
-A web server must answer byte-range requests with exact `206` responses. It must serve the file without compression and without redirects. The player reads the header first, then only the parts it needs, and keeps them in a temporary file for looping. That file is deleted when the clip closes.
+A web server must answer byte-range requests with exact `206` responses. It must serve the file without compression and without redirects. The player reads the header first, then only the parts it needs (since 0.1.17 up to eight at a time for a spatial scan), and keeps them in a temporary file for looping. That file is deleted when the clip closes.
 
 Files in `StreamingAssets` on Android are inside the APK and have no path. Copy them to `Application.persistentDataPath` first.
 

@@ -3,6 +3,7 @@ using System.Buffers;
 using System.IO;
 using System.IO.Compression;
 using System.Collections.Generic;
+using System.Threading;
 using UnityEngine;
 
 namespace RigsV6
@@ -18,7 +19,7 @@ namespace RigsV6
         Fov
     }
     // One world-space cell has one active representation. Level zero is pinned.
-    // The main thread owns GPU mappings. The stream worker only fetches and inflates pages.
+    // The main thread owns GPU mappings. The stream's workers only fetch and inflate pages.
     internal sealed class SpatialCache
     {
         readonly RigsClip.Header h;
@@ -195,7 +196,8 @@ namespace RigsV6
                 &&Array.TrueForAll(h.boxes,float.IsFinite));
             RigsQuant.Prepare(h);
             var cache=new SpatialCache(h,offset,length,quality){remote=!source.Local};
-            var first=cache.Decode(source,0,cache.baseCount);
+            byte[] packed=Array.Empty<byte>();
+            var first=cache.Decode(source,0,cache.baseCount,ref packed);
             var records=new uint[cache.baseCount*cache.Stride];Array.Copy(first,records,records.Length);
             ArrayPool<uint>.Shared.Return(first);
             cache.Grow(records);
@@ -279,15 +281,21 @@ namespace RigsV6
                 wideCenters[i]=(lo+hi)*.5f;wideExtents[i]=(hi-lo)*.5f;
             }
         }
-        // Only the worker decodes, so one set of scratch buffers is enough.
-        byte[] packed=Array.Empty<byte>(),planes=Array.Empty<byte>();
+        // Workers fetch at the same time and decode in turn, so one unpacking buffer is enough.
+        readonly object unpacking=new object();
+        byte[] planes=Array.Empty<byte>(),scratch=Array.Empty<byte>();
         static void Fit(ref byte[] buffer,int size){if(buffer.Length<size)buffer=new byte[Math.Max(size,2*buffer.Length)];}
         // The result may be longer than the records. Give it back to the shared pool after use.
-        uint[] Decode(RangeSource source,int block,int n){
-            bool compact=RigsQuant.Compact(h.codec);
-            int size=h.sizes[block],length=compact?RigsQuant.Length(h,n):n*Stride*4;
-            Fit(ref packed,size);Fit(ref planes,length);
+        uint[] Decode(RangeSource source,int block,int n,ref byte[] packed){
+            int size=h.sizes[block];
+            Fit(ref packed,size);
             source.Read(start[block],size,packed,true);
+            lock(unpacking)return Unpack(packed,size,n);
+        }
+        uint[] Unpack(byte[] packed,int size,int n){
+            bool compact=RigsQuant.Compact(h.codec);
+            int length=compact?RigsQuant.Length(h,n):n*Stride*4;
+            Fit(ref planes,length);
             Check(packed[0]==0x78);
             using(var src=new MemoryStream(packed,2,size-6,false))
             using(var zip=new DeflateStream(src,CompressionMode.Decompress)){
@@ -647,7 +655,10 @@ namespace RigsV6
             if(!Motion)dirty=true;
             else for(int i=0;i<cells;i++)if(planned[i]!=desired[i]){dirty=true;break;}
         }
-        public bool DecodeNext(RangeSource source){
+        public bool DecodeNext(RangeSource source)=>DecodeNext(source,ref scratch);
+        // Fetches and decodes the most wanted page. Each worker brings its own buffer. Wakes another worker
+        // through more, if given, so that as many as are useful end up at work.
+        internal bool DecodeNext(RangeSource source,ref byte[] packed,AutoResetEvent more=null){
             int id=-1;
             lock(gate){
                 if(uploads.Count>=MaxPages||queued>=2*FrameSplats)return false;
@@ -656,7 +667,8 @@ namespace RigsV6
                 }
             }
             if(id<0)return false;
-            var rows=Decode(source,1+id-cells,h.counts[id]);
+            more?.Set();
+            var rows=Decode(source,1+id-cells,h.counts[id],ref packed);
             lock(gate){
                 uploads.Enqueue((id,rows));queued+=h.counts[id];
                 QueuePeak=Math.Max(4L*queued*Stride,QueuePeak);

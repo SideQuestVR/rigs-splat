@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.17
+
+- Spatial scans that stream from a web server sharpen much sooner: the player now fetches up to eight pages at a time instead of one. On a PC, a 179 MB scan on a public file server had all the detail of its first view after 1.2 to 1.4 seconds, against 15 to 16 seconds before. Files on the device still load one page at a time, and so do movies.
+- Not measured yet: streaming on Quest 2.
+
 ## 0.1.16
 
 - New: reads pages with a shared harmonics palette (`zlib-quant-2`). The browser converter and the Unity converter write them by default for scans with harmonics. Church went from 1,077 MB to 580 MB (2,065 MB with plain pages), Lioness from 156 MB to 61 MB (307 MB). Against the plain archive, pictures in the Unity player measured 37 to 45 dB for Church and 33 to 39 dB for Lioness; side by side no difference was visible.

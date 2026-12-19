@@ -9,14 +9,18 @@ using System.Collections.Generic;
 
 namespace RigsV6
 {
-    // One sequential reader on a worker. A session-local file keeps compressed
-    // ranges for looping playback, never an in-memory copy of the complete clip.
+    // Read by the stream's workers. A session-local file keeps compressed ranges for
+    // looping playback, never an in-memory copy of the complete clip. Once the first range
+    // has arrived, several workers may read different ranges at the same time.
     internal sealed class RangeSource : IDisposable
     {
         // Mono's HttpClient never times out a body that stops arriving (the token doesn't reach the read), and
         // while it looks a host name up it holds a lock that other requests to that host wait on. So the worker
         // keeps its own deadline: a step with no progress for this long ends the request, and the range is retried.
         internal static int StallMs=15000;
+        // Ranges to fetch at once. A server answers a small range in 100 to 800 ms, so one at a time is slow.
+        internal static int Parallel=8;
+        readonly object gate=new object(); // the cache file, its index, the lookup and the counters
         Task<IPAddress[]> lookup;
         readonly Uri uri;
         readonly string fileName;
@@ -64,6 +68,9 @@ namespace RigsV6
             // behind. Unlinked now, the open file stays usable and nothing is left.
             if(Environment.OSVersion.Platform!=PlatformID.Win32NT)File.Delete(fileName);
             client=new HttpClient(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false});
+            // Mono opens two connections to a host unless told otherwise.
+            var point=ServicePointManager.FindServicePoint(uri);
+            if(point.ConnectionLimit<Parallel)point.ConnectionLimit=Parallel;
         }
         public byte[] Read(long offset,int size,byte[] buffer=null,bool partial=false)
         {
@@ -71,7 +78,7 @@ namespace RigsV6
             if(offset<0||size<=0||(Size!=0&&size>Size-offset))throw new InvalidDataException("Invalid range");
             if(buffer!=null&&(partial?buffer.Length<size:buffer.Length!=size))throw new ArgumentException("Wrong range buffer length");
             byte[] data=buffer??new byte[size];
-            if(Local||(cached.TryGetValue(offset,out int stored)&&stored==size)){
+            lock(gate)if(Local||(cached.TryGetValue(offset,out int stored)&&stored==size)){
                 cache.Position=Local?offset:positions[offset];
                 for(int at=0;at<size;){
                     int n=cache.Read(data,at,size-at);
@@ -90,7 +97,11 @@ namespace RigsV6
                     token.WaitHandle.WaitOne(Math.Min(2500,100<<attempt));
                 }
             }
-            cache.Position=cache.Length;cached[offset]=size;positions[offset]=cache.Position;cache.Write(data,0,size);
+            lock(gate){
+                long end=cache.Length;
+                cache.Position=end;cache.Write(data,0,size);
+                cached[offset]=size;positions[offset]=end;
+            }
             return data;
         }
         void Fetch(long start,byte[] buf,int count)
@@ -100,12 +111,16 @@ namespace RigsV6
             using var request=CancellationTokenSource.CreateLinkedTokenSource(token);
             // Looked up by itself before each request, so a lookup that hangs ends at the deadline and not inside
             // the request, where Mono looks the host up again every two minutes. One still running is waited on.
-            if(lookup==null||lookup.IsCompleted)lookup=Dns.GetHostAddressesAsync(uri.DnsSafeHost);
-            Within(lookup,request);
+            Task<IPAddress[]> found;
+            lock(gate){
+                if(lookup==null||lookup.IsCompleted)lookup=Dns.GetHostAddressesAsync(uri.DnsSafeHost);
+                found=lookup;
+            }
+            Within(found,request);
             using var req=new HttpRequestMessage(HttpMethod.Get,uri);
             req.Headers.Range=new RangeHeaderValue(start,end);
             if(etag!=null)req.Headers.IfMatch.Add(etag);
-            Requests++;
+            Interlocked.Increment(ref Requests);
             using var res=Within(client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,request.Token),request);
             var range=res.Content.Headers.ContentRange;
             if(res.StatusCode!=HttpStatusCode.PartialContent || range==null || range.Unit!="bytes" ||
@@ -113,7 +128,7 @@ namespace RigsV6
                 (Size>0&&range.Length!=Size) ||
                 res.Content.Headers.ContentLength!=count || (etag!=null&&!etag.Equals(res.Headers.ETag)))
                 throw new InvalidDataException("Server must supply exact HTTP 206 ranges for one immutable RGS6 clip");
-            Size=range.Length.Value;
+            if(Size==0)Size=range.Length.Value;
             if(start==0 && res.Headers.ETag!=null && !res.Headers.ETag.IsWeak)etag=res.Headers.ETag;
             using var stream=Within(res.Content.ReadAsStreamAsync(),request,res);
             for(int at=0;at<count;){
@@ -128,13 +143,14 @@ namespace RigsV6
                 int rtt=profile==1?20:profile==2?60:120;
                 int spread=profile==1?6:profile==2?20:45;
                 double elapsed=(System.Diagnostics.Stopwatch.GetTimestamp()-began)*1000.0/System.Diagnostics.Stopwatch.Frequency;
-                int ms=(int)Math.Ceiling(rtt+jitter.Next(-spread,spread+1)+count*.008/mbps-elapsed);
+                int shift;lock(gate)shift=jitter.Next(-spread,spread+1);
+                int ms=(int)Math.Ceiling(rtt+shift+count*.008/mbps-elapsed);
                 if(ms>0){
                     if(token.WaitHandle.WaitOne(ms))token.ThrowIfCancellationRequested();
-                    WaitMs+=ms;
+                    Interlocked.Add(ref WaitMs,ms);
                 }
             }
-            Bytes+=count;
+            Interlocked.Add(ref Bytes,count);
         }
         // One step of a request. With no result within StallMs, or when the clip stops, the request is cancelled
         // and the response closed, which ends a read that would otherwise wait for good; the step ends on its own.

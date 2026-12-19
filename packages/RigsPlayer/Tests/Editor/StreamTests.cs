@@ -29,9 +29,14 @@ namespace RigsV6.Tests
         {
             HttpListener listener;
             readonly byte[] file;
+            readonly int delay;
+            readonly Func<int,bool> refuse;
+            int count,open,most;
             internal readonly string Url;
-            internal RangeServer(byte[] data){
-                file=data;
+            internal int MostAtOnce=>Volatile.Read(ref most);
+            internal int Requests=>Volatile.Read(ref count);
+            internal RangeServer(byte[] data,int wait=0,Func<int,bool> refuses=null){
+                file=data;delay=wait;refuse=refuses;
                 var random=new System.Random();
                 for(int i=0;;i++){
                     Url=$"http://127.0.0.1:{random.Next(20000,50000)}/";
@@ -42,8 +47,18 @@ namespace RigsV6.Tests
             }
             void Run(){
                 while(true){
-                    try{
-                        var c=listener.GetContext();
+                    HttpListenerContext c;
+                    try{c=listener.GetContext();}catch(Exception){return;} // closed
+                    new Thread(()=>Answer(c)){IsBackground=true}.Start();
+                }
+            }
+            void Answer(HttpListenerContext c){
+                int n=Interlocked.Increment(ref count),now=Interlocked.Increment(ref open);
+                for(int seen=most;now>seen;seen=most)Interlocked.CompareExchange(ref most,now,seen);
+                try{
+                    if(delay>0)Thread.Sleep(delay);
+                    if(refuse!=null&&refuse(n)){c.Response.StatusCode=404;c.Response.Close();}
+                    else{
                         var part=c.Request.Headers["Range"].Substring(6).Split('-');
                         int from=int.Parse(part[0]),to=int.Parse(part[1]);
                         c.Response.StatusCode=206;
@@ -52,9 +67,9 @@ namespace RigsV6.Tests
                         c.Response.ContentLength64=to-from+1;
                         c.Response.OutputStream.Write(file,from,to-from+1);
                         c.Response.Close();
-                    }catch(IOException){}
-                    catch(Exception){return;} // closed
-                }
+                    }
+                }catch(Exception){} // the client gave up, or the server closed
+                finally{Interlocked.Decrement(ref open);}
             }
             public void Dispose()=>listener.Close();
         }
@@ -112,6 +127,61 @@ namespace RigsV6.Tests
             Assert.IsFalse(stream.Source.Local);
             Assert.AreEqual(3,stream.Source.Requests); // start, header, coarse level
             Assert.Less(stream.Source.Bytes,file.Length/4);
+        }
+        // Draws the scan like the player does until done.
+        static void Watch(RigsStream stream,RigsGpu gpu,RenderTexture rt,Func<bool> done){
+            var pages=stream.clip.spatial;
+            int tick=0;
+            Wait(stream,()=>{
+                pages.ReplayTime=++tick/72f;
+                stream.Upload(gpu);
+                var r=GpuFixture.View(stream.clip,Math.Max(50000,pages.TierBudget),true,0,0,4);
+                pages.Observe(r);
+                GpuFixture.Draw(gpu,r,rt);
+                return done();
+            });
+        }
+        static string Folder(){
+            string path=Path.Combine(Application.temporaryCachePath,"rigs-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(path);return path;
+        }
+        // The spool file goes once every worker has ended.
+        static void WaitForTheEnd(string folder){
+            var clock=Stopwatch.StartNew();
+            while(Directory.GetFiles(folder).Length>0){
+                Assert.Less(clock.ElapsedMilliseconds,5000,"A worker still runs");Thread.Sleep(5);
+            }
+            Directory.Delete(folder);
+        }
+        [Test] public void HttpFetchesSeveralPagesAtOnce(){
+            string folder=Folder();
+            using(var server=new RangeServer(TestArchives.SharedSpatial,60))
+            using(var stream=new RigsStream(server.Url,folder,true,0)){
+                Wait(stream,()=>stream.ready);
+                Assert.AreEqual(1,server.MostAtOnce);
+                var pages=stream.clip.spatial;
+                RigsPlayer.DefaultSpatial(pages);
+                using var gpu=GpuFixture.Create(stream.clip);
+                var rt=GpuFixture.Target(true);
+                Watch(stream,gpu,rt,()=>pages.Loads>40&&pages.Missing==0); // 48 pages over a network
+                Assert.That(server.MostAtOnce,Is.InRange(RangeSource.Parallel/2+1,RangeSource.Parallel));
+                Assert.Greater(GpuFixture.Lit(rt,0),1000);
+                GpuFixture.Release(rt);
+            }
+            WaitForTheEnd(folder);
+        }
+        [Test] public void ARefusedPageEndsTheStream(){
+            string folder=Folder();
+            using(var server=new RangeServer(TestArchives.SharedSpatial,20,n=>n==12))
+            using(var stream=new RigsStream(server.Url,folder,true,0)){
+                Wait(stream,()=>stream.ready);
+                RigsPlayer.DefaultSpatial(stream.clip.spatial);
+                using var gpu=GpuFixture.Create(stream.clip);
+                var rt=GpuFixture.Target(true);
+                Assert.Throws<InvalidDataException>(()=>Watch(stream,gpu,rt,()=>false));
+                GpuFixture.Release(rt);
+                WaitForTheEnd(folder);
+            }
         }
         [Test] public void HttpLoopDownloadsOnce(){
             using var server=new RangeServer(TestArchives.Surface());

@@ -6,8 +6,9 @@ using UnityEngine.Rendering;
 
 namespace RigsV6
 {
-    // One worker owns all I/O and decompression. Unity only publishes completed poses
-    // and uploads complete detail pages. Missing geometry draws the resident proxy.
+    // Workers own all I/O and decompression: one, or several that fetch the pages of a spatial
+    // scan from a server. Unity only publishes completed poses and uploads complete detail pages.
+    // Missing geometry draws the resident proxy.
     internal sealed class RigsStream : IDisposable
     {
         const int PoseLimit=10, BoundsLimit=5, Ahead=3;
@@ -74,6 +75,39 @@ namespace RigsV6
                 lock(gate){if(part==run)movies.Enqueue((index,data));else spare.Enqueue(data);}
             }
         }
+        // A request that reports an error while it is cancelled must not keep the rest from stopping.
+        void Halt(){try{stop.Cancel();}catch(AggregateException){}}
+        // A local file is read by this worker alone. Pages from a server are fetched several at a time.
+        void ReadPages(RangeSource source){
+            using var more=new AutoResetEvent(false);
+            var helpers=new Thread[source.Local?0:RangeSource.Parallel-1];
+            void Help(){
+                byte[] buffer=Array.Empty<byte>();
+                try{while(!stop.IsCancellationRequested)if(!clip.spatial.DecodeNext(source,ref buffer,more))more.WaitOne(250);}
+                catch(Exception e){
+                    // The first failure ends the stream. What the others report then is only that it stopped.
+                    lock(helpers)if(!stop.IsCancellationRequested){failure=e;Halt();}
+                }
+                more.Set(); // the next helper sees the stop too
+            }
+            for(int i=0;i<helpers.Length;i++){
+                helpers[i]=new Thread(Help){Name="RIGS range reader",IsBackground=true};helpers[i].Start();
+            }
+            try{
+                byte[] buffer=Array.Empty<byte>();
+                while(!closed&&failure==null)if(!clip.spatial.DecodeNext(source,ref buffer,more))wake.WaitOne(50);
+            }
+            catch(Exception e) when(helpers.Length>0){
+                lock(helpers)if(!closed&&!stop.IsCancellationRequested)failure=e;
+            }
+            finally{
+                if(helpers.Length>0){
+                    lock(helpers)Halt();
+                    more.Set();
+                    foreach(var t in helpers)t.Join();
+                }
+            }
+        }
         void Run(){
             try{
                 using var source=embedded!=null?new RangeSource(embedded,stop.Token):new RangeSource(url,folder,stop.Token,localPath,simulation);
@@ -89,9 +123,7 @@ namespace RigsV6
                 if(clip.spatial!=null){
                     InitialBytes=source.Bytes;
                     ready=true;
-                    while(!closed){
-                        if(!clip.spatial.DecodeNext(source))wake.WaitOne(50);
-                    }
+                    ReadPages(source);
                     return;
                 }
                 if(clip.IsStatic){

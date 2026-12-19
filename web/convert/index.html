@@ -84,9 +84,9 @@
 
   <label id="drop" for="file">
     <strong id="pick">Drop a splat file here, or click to choose</strong>
-    <span>PLY, SPLAT, SPZ, SOG, KSPLAT, compressed PLY or a zip from SuperSplat</span>
+    <span>PLY, SPLAT, SPZ, SOG, KSPLAT, compressed PLY, a zip from SuperSplat, or a MINT clip</span>
   </label>
-  <input id="file" type="file" accept=".ply,.splat,.spz,.sog,.ksplat,.zip">
+  <input id="file" type="file" accept=".ply,.splat,.spz,.sog,.ksplat,.zip,.mint">
 
   <div class="row">
     <label class="scale" for="scale">Scale</label>
@@ -106,12 +106,20 @@
     <small>One mesh for a Unity mesh collider. Area width is the side of the square to cover, in scan units after scaling. Auto covers the middle of an open scene, or a whole object or room.</small>
   </div>
 
+  <div class="row" id="mintRow" hidden>
+    <label class="scale" for="mintUp">Floor normal</label>
+    <input id="mintUp" type="text" value="0.0901 0.5425 0.8352" size="20">
+    <label class="scale" for="mintCentre">Centre</label>
+    <input id="mintCentre" type="text" value="0 0.18 -0.14" size="14">
+    <small>For MINT clips. Floor normal is the up direction of the clip in its own axes, Centre the point placed in front of the viewer. The values fit the MMA clip. Scale, collider and Smaller file do not apply to clips.</small>
+  </div>
+
   <progress id="bar" max="1" value="0"></progress>
   <div id="stage"></div>
   <div id="result"></div>
 
   <footer>Scans from 750,000 splats become spatial archives that keep every splat. Smaller ones get the 200,000 and 50,000 splat tiers.
-    <b>Smaller file</b> needs RIGS Player 0.1.16 or later. Same packing as RIGS → Convert in Unity. Sharpening is not available here yet.<br>
+    <b>Smaller file</b> needs RIGS Player 0.1.16 or later. Same packing as RIGS → Convert in Unity. Sharpening is not available here yet. MINT clips become movies with every splat and all of their motion.<br>
     SPZ, SOG and other compressed formats are read with <a href="https://github.com/playcanvas/splat-transform">PlayCanvas SplatTransform</a> (MIT).</footer>
 </main>
 <script type="module" src="./app.mjs"></script>

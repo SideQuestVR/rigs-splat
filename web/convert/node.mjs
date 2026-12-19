@@ -32,13 +32,22 @@ async function main() {
   const [input, output, scale = '1'] = args;
   const fh = await open(input, 'r'), size = (await fh.stat()).size;
   const reader = async (offset, length) => { const b = Buffer.allocUnsafe(length); await fh.read(b, 0, length, offset); return new Uint8Array(b.buffer, b.byteOffset, length); };
-  const src = await openSource(basename(input), size, reader);
-  if (!src) throw new Error('This file needs SplatTransform first.');
+  const mint = /\.mint$/i.test(input);
+  const src = mint ? null : await openSource(basename(input), size, reader);
+  if (!src && !mint) throw new Error('This file needs SplatTransform first.');
   const out = await open(output, 'w'), tempPath = output + '.pages', tmp = await open(tempPath, 'w+');
   let tempSize = 0;
   const temp = {get size() { return tempSize; }, async write(b) { await tmp.write(b); tempSize += b.length; },
     async *chunks() { const b = Buffer.allocUnsafe(1 << 22); for (let at = 0; at < tempSize;) { const {bytesRead} = await tmp.read(b, 0, b.length, at); at += bytesRead; yield new Uint8Array(b.buffer, b.byteOffset, bytesRead); } }};
   const sink = {write: b => out.write(b), close: () => out.close()};
+  if (mint) {
+    // node web/convert/node.mjs clip.mint out.rigs [--segments FIRST END]
+    const i = args.indexOf('--segments'), part = i >= 0 ? [Number(args[i + 1]), Number(args[i + 2])] : null;
+    const {convertMint} = await import('./mint.mjs'), began = performance.now();
+    try { console.log(JSON.stringify({...await convertMint({size, reader, sink, temp, segments: part, report: (s, f) => process.stderr.write(`\r${s} ${Math.round(f * 100)}%   `)}), took: +((performance.now() - began) / 1000).toFixed(1)})); }
+    finally { await fh.close(); await tmp.close(); await rm(tempPath, {force: true}); }
+    return;
+  }
   const pool = nodePool(workers);
   const t0 = performance.now(); let last = '';
   try {

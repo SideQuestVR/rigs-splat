@@ -11,7 +11,7 @@ const {createHash} = require('node:crypto');
 
 const FILES = [
   'index.html', 'app.mjs', 'convert-worker.mjs', 'cell-worker.mjs', 'core.mjs',
-  'pack.mjs', 'palette.mjs', 'source.mjs', 'collider.mjs', 'preview.mjs', 'vendor/meshopt_simplifier.mjs', 'vendor/formats.mjs', 'vendor/webp.wasm',
+  'pack.mjs', 'palette.mjs', 'mint.mjs', 'source.mjs', 'collider.mjs', 'preview.mjs', 'vendor/meshopt_simplifier.mjs', 'vendor/formats.mjs', 'vendor/webp.wasm',
   'vendor/LICENSES.txt', 'README.md', 'brand/VarelaRound-Regular.ttf',
   'brand/Montserrat-Bold.woff2', 'brand/OFL.txt',
 ];

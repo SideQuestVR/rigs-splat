@@ -10,6 +10,7 @@ function choose(f) {
   if (!f) return;
   file = f; $('pick').textContent = `${f.name} · ${mb(f.size)}`;
   go.disabled = !!worker; result.style.display = 'none';
+  $('mintRow').hidden = !/\.mint$/i.test(f.name);
 }
 fileInput.addEventListener('change', () => choose(fileInput.files[0]));
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
@@ -53,6 +54,9 @@ go.addEventListener('click', async () => {
   const collider = $('collider').checked ? {triangles: Number($('triangles').value), area: Number($('area').value) || 0} : null;
   if (collider && !(collider.triangles >= 100 && collider.triangles <= 50000)) { show('Use 100 to 50,000 triangles for the collider.', true); return; }
   if (collider && collider.area < 0) { show('The collider area cannot be negative.', true); return; }
+  const three = id => { const v = $(id).value.trim().split(/[\s,;]+/).map(Number); return v.length === 3 && v.every(Number.isFinite) ? v : null; };
+  const movie = /\.mint$/i.test(file.name), mint = movie ? {up: three('mintUp'), center: three('mintCentre')} : null;
+  if (movie && (!mint.up || !mint.center || !mint.up.some(v => v))) { show('Floor normal and Centre need three numbers each.', true); return; }
   const outName = file.name.replace(/\.[^.]+$/, '') + '.rigs';
   let handle = null;
   // Chrome and Edge write straight to disk, so large spatial archives never sit in memory.
@@ -77,6 +81,15 @@ go.addEventListener('click', async () => {
       link = `<p><a href="${url}" download="${text(outName)}">Download ${text(outName)}</a> · ${mb(data.blob.size)}</p>`;
       const a = document.createElement('a'); a.href = url; a.download = outName; a.click();
     }
+    if (r.profile === 'anim-1') {
+      show(`<strong>${text(handle ? handle.name : outName)} is ready.</strong>${link}
+        <dl><dt>Type</dt><dd>Movie, ${count(r.segments)} segments</dd>
+        <dt>Splats</dt><dd>up to ${count(r.splats)} at a time</dd>
+        <dt>Length</dt><dd>${count(r.frames)} frames at ${r.fps} per second, ${r.length.toFixed(1)} s</dd>
+        <dt>Size</dt><dd>${mb(r.bytes)}</dd>
+        <dt>Time</dt><dd>${r.seconds.toFixed(1)} s</dd></dl>`);
+      return;
+    }
     show(`<strong>${text(handle ? handle.name : outName)} is ready.</strong>${link}
       <dl><dt>Type</dt><dd>${r.profile === 'spatial-gs-1' ? `Spatial, ${count(r.cells)} cells` : 'Static, two tiers'}</dd>
       <dt>Splats</dt><dd>${count(r.splats)}${r.skipped ? ` (${count(r.skipped)} unusable left out)` : ''}</dd>
@@ -88,6 +101,6 @@ go.addEventListener('click', async () => {
     if (r.preview) look(r);
   };
   worker.onerror = e => { show('The converter stopped: ' + text(e.message || 'unknown error'), true); worker?.terminate(); worker = null; go.disabled = !file; stop.disabled = true; };
-  worker.postMessage({type: 'start', file, handle, scale, collider, compact: $('compact').checked});
+  worker.postMessage({type: 'start', file, handle, scale, collider, compact: $('compact').checked, mint});
 });
 stop.addEventListener('click', () => { worker?.postMessage({type: 'cancel'}); stop.disabled = true; stage.textContent = 'Cancelling'; });

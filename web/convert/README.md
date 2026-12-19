@@ -17,7 +17,7 @@ Then open http://localhost:8000 in Chrome or Edge, drop a file and press **Conve
 | Gaussian PLY (float or double fields, SH degree 0–4), SPLAT | Read in chunks directly from the file |
 | SPZ, SOG, KSPLAT, compressed PLY | Decoded by PlayCanvas SplatTransform 3.13.1 (`vendor/formats.mjs`) into a PLY in memory first |
 | Zip with one splat file in it, such as a download from SuperSplat (streamed SOG with `lod-meta.json`) | Read in memory by SplatTransform. Of a streamed SOG the full level is used |
-| MINT | Not supported. The MINT reader has no licence and stays out of this page. |
+| MINT clip (volumetric video) | Read segment by segment with our own reader (`mint.mjs`) and written as a movie, profile `anim-1`. Scale, collider and Smaller file do not apply |
 
 Scans from 750,000 splats become `spatial-gs-1` archives with every splat in the finest level. Smaller scans become `static-gs-1` with the 200,000 and 50,000 splat tiers. Sharpening is not available in the browser.
 
@@ -73,6 +73,18 @@ On 18 December 2026 the decompressed pages matched the Unity C# converter (built
 The page runs at https://rigs-convert.bonto.page. `server/index.js` serves it with Node and no dependencies, and only answers for the files in its list. On Bonto, `server/index.js` and `server/package.json` sit at the top and the page files in `public/`. Bonto refused the 5.9 MB `vendor/formats.mjs`, so it is uploaded in 900,000-byte parts that the server joins at startup. Restart the app after uploading, because the server reads the files once.
 
 The colours and shapes follow the [AltVR branding](https://altvr.app/branding). The fonts in `brand/` are bundled under the OFL (`brand/OFL.txt`).
+
+## MINT clips
+
+`mint.mjs` reads the clip one segment at a time, so a clip of several GB needs about 300 MB of memory. Every splat keeps its position, motion, rotation, sizes, opacity, animated colour and harmonics; the tables of a segment are copied and each splat becomes one row of 26 words. Rows are ordered by importance, and a splat keeps its place over a segment join, so a player with a splat budget shows the same splats before and after.
+
+**Floor normal** and **Centre** place the clip. The values the page starts with fit the MMA clip; another clip may need its own.
+
+Checked 19 December 2026 against `tools/convert_mint.py`: the 2.25 GB MMA clip (51 segments, 379,603 splats, 1,619 frames) gives the same 2.42 GB archive, with every table and every row identical, in 90 s in Node. Five smaller clips with the other chunk kinds also match.
+
+```
+node web/convert/node.mjs clip.mint out.rigs [--segments FIRST END]
+```
 
 ## Rebuild the format reader
 

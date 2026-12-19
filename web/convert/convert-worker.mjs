@@ -1,4 +1,4 @@
-// Runs one conversion off the page. Messages in: {type:'start', file, handle, scale, collider, compact} or {type:'cancel'}.
+// Runs one conversion off the page. Messages in: {type:'start', file, handle, scale, collider, compact, mint} or {type:'cancel'}.
 // Messages out: progress, done (with a Blob when no save handle was given) and error.
 import {openSource, InputError} from './source.mjs';
 import {convert} from './pack.mjs';
@@ -77,7 +77,7 @@ onmessage = async ({data}) => {
   if (data.type === 'cancel') { abort?.abort(); return; }
   if (data.type !== 'start') return;
   abort = new AbortController();
-  const {file, handle, scale, collider, compact = true} = data;
+  const {file, handle, scale, collider, compact = true, mint = null} = data;
   let last = 0, sink = null, temp = null, pool = null;
   const report = (stage, fraction) => {
     const now = performance.now();
@@ -86,6 +86,14 @@ onmessage = async ({data}) => {
   const t0 = performance.now();
   try {
     const reader = async (offset, length) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+    if (/\.mint$/i.test(file.name)) {
+      // A volumetric video. It becomes a movie, with none of the options for still scans.
+      const {convertMint} = await import('./mint.mjs');
+      sink = await sinkFor(handle); temp = await tempStore();
+      const made = await convertMint({size: file.size, reader, sink, temp, report, signal: abort.signal, ...(mint || {})});
+      postMessage({type: 'done', result: {...made, length: made.seconds, seconds: (performance.now() - t0) / 1000}, blob: sink.blob});
+      return;
+    }
     let src = await openSource(file.name, file.size, reader);
     if (!src) {
       // SPZ, SOG, KSPLAT, compressed PLY and similar formats go through SplatTransform first.
